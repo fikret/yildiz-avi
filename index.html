@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Yıldız Avı</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #10131c;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+  <canvas id="oyun"></canvas>
+  <script>
+    const canvas = document.getElementById('oyun');
+    const ctx = canvas.getContext('2d');
+
+    const OYUNCU_YARICAP = 16;
+    const OYUNCU_HIZ = 280;          // piksel/saniye
+    const YILDIZ_YARICAP = 12;
+    const DUSMAN_YARICAP = 14;
+    const DUSMAN_TABAN_HIZ = 120;
+    const BASLANGIC_DUSMAN = 2;
+    const DUSMAN_ARALIGI = 5;        // her 5 yıldızda bir yeni düşman
+    const REKOR_ANAHTARI = 'yildiz-avi-rekor';
+
+    let G = 0, Y = 0;                // ekran genişliği/yüksekliği (CSS pikseli)
+    let durum = 'baslangic';         // 'baslangic' | 'oynuyor' | 'bitti'
+    let oyuncu, yildiz, dusmanlar, skor, bitisZamani = 0;
+    let rekor = Number(localStorage.getItem(REKOR_ANAHTARI)) || 0;
+    let yeniRekor = false;
+
+    const tuslar = new Set();
+    let hedef = null;                // parmak/fare ile takip edilen nokta
+
+    function boyutla() {
+      const dpr = window.devicePixelRatio || 1;
+      G = window.innerWidth;
+      Y = window.innerHeight;
+      canvas.width = G * dpr;
+      canvas.height = Y * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (oyuncu) {
+        oyuncu.x = Math.min(oyuncu.x, G - OYUNCU_YARICAP);
+        oyuncu.y = Math.min(oyuncu.y, Y - OYUNCU_YARICAP);
+      }
+    }
+    window.addEventListener('resize', boyutla);
+    boyutla();
+
+    const rastgele = (a, b) => a + Math.random() * (b - a);
+    const uzaklik = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+    function rastgeleNokta(kenar, uzakDur, minMesafe) {
+      for (let i = 0; i < 50; i++) {
+        const p = { x: rastgele(kenar, G - kenar), y: rastgele(kenar, Y - kenar) };
+        if (!uzakDur || uzaklik(p, uzakDur) >= minMesafe) return p;
+      }
+      return { x: rastgele(kenar, G - kenar), y: rastgele(kenar, Y - kenar) };
+    }
+
+    function yildizKoy() {
+      yildiz = rastgeleNokta(YILDIZ_YARICAP + 10, oyuncu, 120);
+    }
+
+    function dusmanEkle() {
+      const p = rastgeleNokta(DUSMAN_YARICAP, oyuncu, Math.min(G, Y) * 0.35);
+      const hiz = DUSMAN_TABAN_HIZ + dusmanlar.length * 12;
+      const aci = rastgele(0, Math.PI * 2);
+      dusmanlar.push({ x: p.x, y: p.y, vx: Math.cos(aci) * hiz, vy: Math.sin(aci) * hiz });
+    }
+
+    function basla() {
+      oyuncu = { x: G / 2, y: Y / 2 };
+      dusmanlar = [];
+      skor = 0;
+      yeniRekor = false;
+      hedef = null;
+      yildizKoy();
+      for (let i = 0; i < BASLANGIC_DUSMAN; i++) dusmanEkle();
+      durum = 'oynuyor';
+    }
+
+    function bitir() {
+      durum = 'bitti';
+      bitisZamani = performance.now();
+      hedef = null;
+      if (skor > rekor) {
+        rekor = skor;
+        yeniRekor = true;
+        localStorage.setItem(REKOR_ANAHTARI, String(rekor));
+      }
+    }
+
+    function baslatabilirMi() {
+      // Ölünce yarım saniye bekle ki kaçarken basılı tuş/parmak turu hemen yeniden başlatmasın
+      return durum === 'baslangic' || (durum === 'bitti' && performance.now() - bitisZamani > 500);
+    }
+
+    // --- Klavye ---
+    window.addEventListener('keydown', (e) => {
+      const k = e.key.toLowerCase();
+      if ([' ', 'enter'].includes(k)) {
+        e.preventDefault();
+        if (baslatabilirMi()) basla();
+        return;
+      }
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'].includes(k)) {
+        e.preventDefault();
+        tuslar.add(k);
+        hedef = null; // klavyeye geçince parmak hedefini bırak
+      }
+    });
+    window.addEventListener('keyup', (e) => tuslar.delete(e.key.toLowerCase()));
+    window.addEventListener('blur', () => tuslar.clear());
+
+    // --- Dokunmatik / fare: parmağı takip et ---
+    let basili = false;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (durum !== 'oynuyor') {
+        if (baslatabilirMi()) basla();
+        else return;
+      }
+      basili = true;
+      hedef = { x: e.clientX, y: e.clientY };
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (basili && durum === 'oynuyor') hedef = { x: e.clientX, y: e.clientY };
+    });
+    const birak = () => { basili = false; hedef = null; };
+    canvas.addEventListener('pointerup', birak);
+    canvas.addEventListener('pointercancel', birak);
+    canvas.addEventListener('pointerleave', birak);
+
+    // --- Güncelleme ---
+    function guncelle(dt) {
+      if (durum !== 'oynuyor') return;
+
+      // Oyuncu hareketi
+      let dx = 0, dy = 0;
+      if (tuslar.has('arrowleft') || tuslar.has('a')) dx -= 1;
+      if (tuslar.has('arrowright') || tuslar.has('d')) dx += 1;
+      if (tuslar.has('arrowup') || tuslar.has('w')) dy -= 1;
+      if (tuslar.has('arrowdown') || tuslar.has('s')) dy += 1;
+
+      if (dx || dy) {
+        const u = Math.hypot(dx, dy);
+        oyuncu.x += (dx / u) * OYUNCU_HIZ * dt;
+        oyuncu.y += (dy / u) * OYUNCU_HIZ * dt;
+      } else if (hedef) {
+        const u = uzaklik(hedef, oyuncu);
+        const adim = OYUNCU_HIZ * 1.2 * dt;
+        if (u <= adim) { oyuncu.x = hedef.x; oyuncu.y = hedef.y; }
+        else {
+          oyuncu.x += ((hedef.x - oyuncu.x) / u) * adim;
+          oyuncu.y += ((hedef.y - oyuncu.y) / u) * adim;
+        }
+      }
+      oyuncu.x = Math.max(OYUNCU_YARICAP, Math.min(G - OYUNCU_YARICAP, oyuncu.x));
+      oyuncu.y = Math.max(OYUNCU_YARICAP, Math.min(Y - OYUNCU_YARICAP, oyuncu.y));
+
+      // Düşmanlar seker
+      for (const d of dusmanlar) {
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        if (d.x < DUSMAN_YARICAP) { d.x = DUSMAN_YARICAP; d.vx = Math.abs(d.vx); }
+        if (d.x > G - DUSMAN_YARICAP) { d.x = G - DUSMAN_YARICAP; d.vx = -Math.abs(d.vx); }
+        if (d.y < DUSMAN_YARICAP) { d.y = DUSMAN_YARICAP; d.vy = Math.abs(d.vy); }
+        if (d.y > Y - DUSMAN_YARICAP) { d.y = Y - DUSMAN_YARICAP; d.vy = -Math.abs(d.vy); }
+        if (uzaklik(d, oyuncu) < DUSMAN_YARICAP + OYUNCU_YARICAP - 3) { bitir(); return; }
+      }
+
+      // Yıldız toplama
+      if (uzaklik(yildiz, oyuncu) < YILDIZ_YARICAP + OYUNCU_YARICAP) {
+        skor++;
+        yildizKoy();
+        if (skor % DUSMAN_ARALIGI === 0) dusmanEkle();
+      }
+    }
+
+    // --- Çizim ---
+    function yildizCiz(x, y, r, zaman) {
+      const don = zaman / 900;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(don);
+      ctx.shadowColor = '#ffd84a';
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = '#ffd84a';
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const rr = i % 2 === 0 ? r : r * 0.45;
+        const a = (i * Math.PI) / 5 - Math.PI / 2;
+        ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function daireCiz(x, y, r, renk, parilti) {
+      ctx.save();
+      ctx.shadowColor = renk;
+      ctx.shadowBlur = parilti;
+      ctx.fillStyle = renk;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function yazi(metin, x, y, boyut, renk = '#e8ecf4', agirlik = 600) {
+      ctx.fillStyle = renk;
+      ctx.font = `${agirlik} ${boyut}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(metin, x, y);
+    }
+
+    const dokunmatik = matchMedia('(pointer: coarse)').matches;
+
+    function ciz(zaman) {
+      ctx.fillStyle = '#10131c';
+      ctx.fillRect(0, 0, G, Y);
+
+      if (durum === 'baslangic') {
+        yildizCiz(G / 2, Y / 2 - 90, 28, zaman);
+        yazi('Yıldız Avı', G / 2, Y / 2 - 30, 40, '#e8ecf4', 800);
+        yazi('Yıldızları topla, kırmızı toplara değme.', G / 2, Y / 2 + 14, 17, '#9aa4b8', 400);
+        yazi(dokunmatik ? 'Parmağını sürükleyerek hareket et' : 'Ok tuşları ya da WASD ile hareket et',
+             G / 2, Y / 2 + 40, 17, '#9aa4b8', 400);
+        yazi(dokunmatik ? 'Başlamak için dokun' : 'Başlamak için Boşluk tuşuna bas',
+             G / 2, Y / 2 + 90, 20, '#ffd84a');
+        if (rekor > 0) yazi(`Rekor: ${rekor}`, G / 2, Y / 2 + 130, 16, '#9aa4b8', 400);
+        return;
+      }
+
+      yildizCiz(yildiz.x, yildiz.y, YILDIZ_YARICAP, zaman);
+      for (const d of dusmanlar) daireCiz(d.x, d.y, DUSMAN_YARICAP, '#ff4d5e', 12);
+      daireCiz(oyuncu.x, oyuncu.y, OYUNCU_YARICAP, '#4dd6ff', 18);
+
+      // Skor göstergesi
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#e8ecf4';
+      ctx.font = '700 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(`Skor: ${skor}`, 16, 14);
+      ctx.fillStyle = '#9aa4b8';
+      ctx.font = '400 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(`Rekor: ${Math.max(rekor, skor)}`, 16, 42);
+
+      if (durum === 'bitti') {
+        ctx.fillStyle = 'rgba(10, 12, 18, 0.72)';
+        ctx.fillRect(0, 0, G, Y);
+        yazi('Oyun bitti', G / 2, Y / 2 - 50, 38, '#ff4d5e', 800);
+        yazi(`Skor: ${skor}`, G / 2, Y / 2, 24);
+        yazi(yeniRekor ? 'Yeni rekor!' : `Rekor: ${rekor}`, G / 2, Y / 2 + 34, 18,
+             yeniRekor ? '#ffd84a' : '#9aa4b8', yeniRekor ? 700 : 400);
+        yazi(dokunmatik ? 'Tekrar oynamak için dokun' : 'Tekrar oynamak için Boşluk tuşuna bas',
+             G / 2, Y / 2 + 84, 18, '#e8ecf4', 500);
+      }
+    }
+
+    let onceki = performance.now();
+    function dongu(zaman) {
+      const dt = Math.min((zaman - onceki) / 1000, 1 / 30); // sekme arka plandan dönünce zıplamasın
+      onceki = zaman;
+      guncelle(dt);
+      ciz(zaman);
+      requestAnimationFrame(dongu);
+    }
+    requestAnimationFrame(dongu);
+  </script>
+</body>
+</html>
