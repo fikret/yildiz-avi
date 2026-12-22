@@ -10,3 +10,4 @@ Tarayıcıda oynanan basit bir 2B oyun. Yıldızları topla, seken kırmızı to
 - **Telefon:** Parmağını sürükle, karakter takip eder. Başlamak için dokun.
 
 Her yıldız 1 puan. Her 5 yıldızda bir yeni ve daha hızlı bir düşman gelir. Rekorun tarayıcıda saklanır.
+deneme
